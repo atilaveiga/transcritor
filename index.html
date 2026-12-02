@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcritor de Áudio</title>
+<style>
+  :root{--bg:#f6f5f2;--card:#fff;--ink:#1d1d1f;--mut:#6b6b70;--line:#e3e1dc;--acc:#2f5bea;--ok:#1f8a4c;--err:#c0392b}
+  @media (prefers-color-scheme:dark){:root{--bg:#141416;--card:#1e1e21;--ink:#ececee;--mut:#9a9aa0;--line:#2e2e33;--acc:#6d8cff}}
+  *{box-sizing:border-box}
+  body{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--ink)}
+  main{max-width:860px;margin:0 auto;padding:32px 20px 60px}
+  h1{font-size:26px;margin:0 0 4px}
+  .sub{color:var(--mut);margin:0 0 24px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;margin-bottom:16px}
+  #drop{border:2px dashed var(--line);border-radius:12px;padding:34px;text-align:center;cursor:pointer;transition:.15s}
+  #drop.over,#drop:hover{border-color:var(--acc)}
+  #drop b{color:var(--acc)}
+  #fname{margin-top:8px;color:var(--mut);font-size:14px}
+  .row{display:flex;gap:14px;flex-wrap:wrap;margin-top:16px}
+  .row label{flex:1;min-width:200px;font-size:14px;color:var(--mut)}
+  select{width:100%;margin-top:4px;padding:9px 10px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit}
+  button{font:inherit;border:0;border-radius:10px;padding:11px 18px;cursor:pointer;background:var(--acc);color:#fff;font-weight:600}
+  button.sec{background:transparent;color:var(--ink);border:1px solid var(--line);font-weight:500}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px;align-items:center}
+  .bar{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:12px}
+  .bar>div{height:100%;width:0;background:var(--acc);transition:width .3s}
+  #status{font-size:14px;color:var(--mut);margin-top:8px;min-height:21px}
+  #status.err{color:var(--err)}
+  #out{width:100%;min-height:320px;margin-top:12px;padding:14px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,sans-serif;resize:vertical}
+  .tog{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--mut)}
+  .note{font-size:13px;color:var(--mut);margin-top:10px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Transcritor de Áudio</h1>
+  <p class="sub">Transcreve o áudio inteiro com Whisper, direto no seu navegador. Grátis, sem limite de tamanho, e o arquivo não sai do seu aparelho.</p>
+
+  <div class="card">
+    <div id="drop">
+      <div id="droptxt">Arraste um áudio ou vídeo aqui ou <b>clique para escolher</b></div>
+      <div id="fname">MP3, WAV, M4A, OGG/OPUS (WhatsApp), MP4, WEBM…</div>
+      <input id="file" type="file" accept="audio/*,video/*,.opus,.ogg" hidden>
+    </div>
+
+    <div class="row">
+      <label>Qualidade
+        <select id="model">
+          <option value="onnx-community/whisper-tiny">Muito rápida (tiny, celular simples)</option>
+          <option value="onnx-community/whisper-base">Rápida (base)</option>
+          <option value="onnx-community/whisper-small" selected>Boa (small)</option>
+          <option value="onnx-community/whisper-large-v3-turbo">Máxima (large-v3-turbo, precisa de placa de vídeo)</option>
+        </select>
+      </label>
+      <label>Idioma do áudio
+        <select id="lang">
+          <option value="portuguese" selected>Português</option>
+          <option value="english">Inglês</option>
+          <option value="spanish">Espanhol</option>
+          <option value="french">Francês</option>
+          <option value="italian">Italiano</option>
+          <option value="german">Alemão</option>
+          <option value="">Detectar automaticamente</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="go" disabled>Transcrever</button>
+      <button id="stop" class="sec" hidden>Cancelar</button>
+      <span id="dev" class="note"></span>
+    </div>
+    <div class="bar"><div id="prog"></div></div>
+    <div id="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="actions" style="margin-top:0">
+      <label class="tog"><input type="checkbox" id="ts"> Mostrar minutagem</label>
+      <span style="flex:1"></span>
+      <button class="sec" id="share" disabled hidden>Compartilhar</button>
+      <button class="sec" id="copy" disabled>Copiar</button>
+      <button class="sec" id="txt" disabled>Baixar .txt</button>
+      <button class="sec" id="srt" disabled>Baixar legenda .srt</button>
+    </div>
+    <textarea id="out" placeholder="A transcrição aparece aqui conforme vai sendo feita…"></textarea>
+    <div class="note">Na primeira vez o modelo é baixado (base ≈ 80 MB, small ≈ 250 MB, turbo ≈ 2,5 GB) e fica guardado no navegador para as próximas.</div>
+  </div>
+</main>
+
+<script type="module">
+const workerSrc = `
+import { pipeline, env } from 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1';
+env.allowLocalModels = false;
+let asr = null, loadedKey = null;
+self.onmessage = async (e) => {
+  const { audio, model, device, f16, language, blockSec } = e.data;
+  try {
+    const key = model + '|' + device;
+    if (loadedKey !== key) {
+      self.postMessage({ type: 'status', text: 'Carregando modelo…' });
+      let dtype = 'q8';
+      if (device === 'webgpu') dtype = { encoder_model: 'fp32', decoder_model_merged: 'q4' } // fp16 devolve texto vazio em algumas placas (AMD);
+      asr = await pipeline('automatic-speech-recognition', model, {
+        device, dtype,
+        progress_callback: p => self.postMessage({ type: 'load', p })
+      });
+      loadedKey = key;
+    }
+    const sr = 16000, block = blockSec * sr;
+    const total = Math.max(1, Math.ceil(audio.length / block));
+    for (let i = 0; i < total; i++) {
+      const slice = audio.subarray(i * block, Math.min(audio.length, (i + 1) * block));
+      const opts = { chunk_length_s: 30, stride_length_s: 5, task: 'transcribe', return_timestamps: true };
+      if (language) opts.language = language;
+      const out = await asr(slice, opts);
+      const off = i * blockSec, dur = slice.length / sr;
+      const chunks = (out.chunks && out.chunks.length ? out.chunks : [{ timestamp: [0, dur], text: out.text }])
+        .map(c => ({ start: (c.timestamp[0] ?? 0) + off, end: (c.timestamp[1] ?? dur) + off, text: c.text.trim() }))
+        .filter(c => c.text);
+      self.postMessage({ type: 'part', i, total, chunks });
+    }
+    self.postMessage({ type: 'done' });
+  } catch (err) {
+    self.postMessage({ type: 'error', message: String(err && err.message || err) });
+  }
+};`;
+
+const $ = id => document.getElementById(id);
+let file = null, segs = [], worker = null, t0 = 0, device = 'wasm', f16 = false;
+const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+
+// Detecta placa de vídeo (WebGPU)
+(async () => {
+  try {
+    const ad = navigator.gpu && await navigator.gpu.requestAdapter();
+    if (ad) { device = 'webgpu'; f16 = ad.features.has('shader-f16'); }
+  } catch {}
+  if (isMobile) {
+    $('droptxt').innerHTML = '<b>Toque aqui para escolher o áudio</b>';
+    // No celular: sem a qualidade Máxima (pesada demais) e começa na Rápida
+    $('model').querySelector('[value*="turbo"]').remove();
+    $('model').value = 'onnx-community/whisper-base';
+    $('dev').textContent = 'No celular, deixe a tela ligada e o app aberto até terminar.';
+  } else {
+    $('dev').textContent = device === 'webgpu' ? 'Usando a placa de vídeo (rápido)' : 'Usando o processador (mais lento; prefira Rápida ou Boa)';
+    if (device !== 'webgpu') $('model').value = 'onnx-community/whisper-base';
+  }
+})();
+
+let wakeLock = null;
+async function keepAwake(on) {
+  try {
+    if (on && 'wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen');
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !$('stop').hidden) keepAwake(true); });
+
+function makeWorker() {
+  const url = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
+  const w = new Worker(url, { type: 'module' });
+  w.onmessage = onMsg;
+  w.onerror = e => fail('Erro no processamento: ' + (e.message || 'desconhecido'));
+  return w;
+}
+
+const drop = $('drop');
+drop.onclick = () => $('file').click();
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); pick(e.dataTransfer.files[0]); };
+$('file').onchange = e => pick(e.target.files[0]);
+function pick(f) {
+  if (!f) return;
+  file = f;
+  $('fname').textContent = f.name + ' · ' + (f.size / 1048576).toFixed(1) + ' MB';
+  $('go').disabled = false;
+}
+
+function setStatus(t, err) { $('status').textContent = t; $('status').className = err ? 'err' : ''; }
+function setProg(p) { $('prog').style.width = Math.round(p * 100) + '%'; }
+function fail(msg) { setStatus(msg, true); running(false); }
+function running(on) {
+  $('go').disabled = on || !file; $('stop').hidden = !on;
+  $('model').disabled = $('lang').disabled = on;
+  keepAwake(on);
+}
+
+$('go').onclick = async () => {
+  segs = []; render(); running(true); setProg(0);
+  try {
+    setStatus('Lendo o arquivo…');
+    const buf = await file.arrayBuffer();
+    const ctx = new AudioContext({ sampleRate: 16000 });
+    const ab = await ctx.decodeAudioData(buf);
+    ctx.close();
+    let audio;
+    if (ab.numberOfChannels === 1) audio = ab.getChannelData(0).slice();
+    else {
+      audio = new Float32Array(ab.length);
+      for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < d.length; i++) audio[i] += d[i] / ab.numberOfChannels; }
+    }
+    const model = $('model').value;
+    if (model.includes('turbo') && device !== 'webgpu') return fail('A qualidade Máxima precisa de placa de vídeo com WebGPU (use Chrome ou Edge atualizados). Escolha Rápida ou Boa.');
+    setStatus('Áudio de ' + fmt(audio.length / 16000) + '. Preparando…');
+    if (!worker) worker = makeWorker();
+    t0 = performance.now();
+    worker.postMessage({ audio, model, device, f16, language: $('lang').value || null, blockSec: 300 }, [audio.buffer]);
+  } catch (e) {
+    fail('Não consegui ler esse arquivo (' + (e.message || e) + '). Tente converter para MP3 ou WAV.');
+  }
+};
+
+$('stop').onclick = () => {
+  if (worker) { worker.terminate(); worker = null; }
+  setStatus('Cancelado. O que já foi transcrito ficou abaixo.'); running(false);
+};
+
+const loadFiles = {};
+function onMsg(e) {
+  const m = e.data;
+  if (m.type === 'status') setStatus(m.text);
+  else if (m.type === 'load') {
+    const p = m.p;
+    if (p.status === 'progress' && p.total) {
+      loadFiles[p.file] = [p.loaded, p.total];
+      let l = 0, t = 0; for (const k in loadFiles) { l += loadFiles[k][0]; t += loadFiles[k][1]; }
+      setProg(l / t);
+      setStatus('Baixando modelo (só na primeira vez): ' + (l / 1048576).toFixed(0) + ' de ' + (t / 1048576).toFixed(0) + ' MB');
+    } else if (p.status === 'ready') { setProg(0); setStatus('Modelo pronto. Transcrevendo…'); t0 = performance.now(); }
+  }
+  else if (m.type === 'part') {
+    segs.push(...m.chunks); render();
+    const done = (m.i + 1) / m.total; setProg(done);
+    const el = (performance.now() - t0) / 1000;
+    const left = done < 1 ? ' · falta ~' + fmt(el / done - el) : '';
+    setStatus('Transcrevendo… parte ' + (m.i + 1) + ' de ' + m.total + left);
+  }
+  else if (m.type === 'done') {
+    setProg(1); setStatus('Pronto! ' + segs.length + ' trechos em ' + fmt((performance.now() - t0) / 1000) + '.'); running(false);
+  }
+  else if (m.type === 'error') {
+    if (worker) { worker.terminate(); worker = null; }
+    fail('Erro: ' + m.message + (device === 'webgpu' ? ' — tente a qualidade Boa ou Rápida.' : ''));
+  }
+}
+
+function fmt(s) { s = Math.max(0, Math.round(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + 'h ' : '') + (h || m ? m + 'min ' : '') + x + 's'; }
+function clock(s) { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = Math.floor(s % 60); return [h, m, x].map(v => String(v).padStart(2, '0')).join(':'); }
+function srtTime(s) { const ms = Math.round((s % 1) * 1000); return clock(s) + ',' + String(ms).padStart(3, '0'); }
+
+function plainText() {
+  // Junta em parágrafos: quebra quando há pausa > 1,5 s ou o parágrafo passa de ~600 caracteres
+  let out = '', para = '', last = 0;
+  for (const s of segs) {
+    if (para && (s.start - last > 1.5 || para.length > 600) && /[.!?…]$/.test(para)) { out += para + '\n\n'; para = ''; }
+    para += (para ? ' ' : '') + s.text; last = s.end;
+  }
+  return (out + para).trim();
+}
+function render() {
+  const has = segs.length > 0;
+  $('out').value = $('ts').checked ? segs.map(s => '[' + clock(s.start) + '] ' + s.text).join('\n') : plainText();
+  ['copy', 'txt', 'srt', 'share'].forEach(id => $(id).disabled = !has);
+  if ($('stop').hidden === false) $('out').scrollTop = $('out').scrollHeight;
+}
+$('ts').onchange = render;
+
+function base() { return (file ? file.name.replace(/\.[^.]+$/, '') : 'transcricao'); }
+function save(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('out').value); }
+  catch { $('out').focus(); $('out').select(); document.execCommand('copy'); }
+  $('copy').textContent = 'Copiado!'; setTimeout(() => $('copy').textContent = 'Copiar', 1500);
+};
+if (navigator.share) {
+  $('share').hidden = false;
+  $('share').onclick = () => navigator.share({ title: base(), text: $('out').value }).catch(() => {});
+}
+$('txt').onclick = () => save(base() + '.txt', $('out').value);
+$('srt').onclick = () => save(base() + '.srt', segs.map((s, i) => (i + 1) + '\n' + srtTime(s.start) + ' --> ' + srtTime(s.end) + '\n' + s.text + '\n').join('\n'));
+</script>
+</body>
+</html>
